@@ -1,12 +1,13 @@
 # ARC CI — generated from the stratus arc-ci workflow template
 # (build-go.yml there; see the arc-ci README for design and onboarding).
-# This fork tracks 'combined' (main stays aligned with upstream for a
-# future re-convergence), so CI triggers and publishing follow combined.
+# This fork develops on main (the former combined line was folded in);
+# upstream is tracked through the upstream remote, so CI triggers and
+# publishing follow main.
 name: build
 
 on:
   push:
-    branches: [combined]
+    branches: [main]
   pull_request: {}
 
 concurrency:
@@ -67,7 +68,7 @@ jobs:
           go test -p 16 $PKGS
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/combined'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: vcluster-fork-build
     container: quay.io/buildah/stable:v1.38.0
     environment: quay-push
