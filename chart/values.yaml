@@ -477,7 +477,7 @@ controlPlane:
             priorityClassName: ""
           # Security options for the etcd pods.
           security:
-            # Profile controls the security baseline. Empty inherits the control-plane profile.
+            # Profile selects the security baseline. Empty inherits the control-plane profile; restricted is compatible with Kubernetes restricted Pod Security and OpenShift restricted-v3 when the image and volumes support arbitrary UIDs. The value is consumed by chart templates when rendering security contexts and is stripped from the runtime config secret.
             profile: ""
             # PodSecurityContext specifies security context options on the pod level.
             podSecurityContext: {}
@@ -694,9 +694,7 @@ controlPlane:
       retryPeriod: 15
     # Security defines pod or container security context.
     security:
-      # Profile controls the security baseline. Legacy preserves existing behavior;
-      # restricted is compatible with Kubernetes restricted Pod Security and
-      # OpenShift restricted-v3 when the image and volumes support arbitrary UIDs.
+      # Profile selects the security baseline. Empty inherits the control-plane profile; restricted is compatible with Kubernetes restricted Pod Security and OpenShift restricted-v3 when the image and volumes support arbitrary UIDs. The value is consumed by chart templates when rendering security contexts and is stripped from the runtime config secret.
       profile: legacy
       # PodSecurityContext specifies security context options on the pod level.
       podSecurityContext: {}
