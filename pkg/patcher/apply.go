@@ -226,10 +226,11 @@ func applyObjectWithPatch(ctx *synccontext.SyncContext, objPatch patch.Patch, ob
 
 	// check if we should create or update the object
 	isUpdate := false
+	liveObj := obj.DeepCopyObject().(client.Object)
 	err := kubeClient.Get(ctx, types.NamespacedName{
 		Namespace: obj.GetNamespace(),
 		Name:      obj.GetName(),
-	}, obj.DeepCopyObject().(client.Object))
+	}, liveObj)
 	if err != nil && !kerrors.IsNotFound(err) {
 		return fmt.Errorf("get object: %w", err)
 	} else if err == nil {
@@ -241,18 +242,46 @@ func applyObjectWithPatch(ctx *synccontext.SyncContext, objPatch patch.Patch, ob
 		return fmt.Errorf("cannot create status only object")
 	}
 
+	patchBytes, err := json.Marshal(objPatch)
+	if err != nil {
+		return fmt.Errorf("marshal patch: %w", err)
+	}
+
 	// apply the patch when it's an update, otherwise the patch is the create
 	if isUpdate {
-		beforeObject := obj.DeepCopyObject().(client.Object)
-		err := objPatch.Apply(obj)
+		// The live object — not the informer cache's copy — is the patch
+		// base: it decides whether anything changes, and only the fields
+		// this patch names are written back. A full-object update carries
+		// the cache's resourceVersion and the whole spec, so it conflicts
+		// with — and on success reverts — changes host-side controllers
+		// made after the cache snapshot (for example Kueue removing
+		// scheduling gates).
+		beforeObject := liveObj.DeepCopyObject().(client.Object)
+		err := objPatch.Apply(liveObj)
 		if err != nil {
 			return fmt.Errorf("apply patch: %w", err)
-		} else if apiequality.Semantic.DeepEqual(beforeObject, obj) {
+		} else if apiequality.Semantic.DeepEqual(beforeObject, liveObj) {
 			// nothing to patch
 			return nil
 		}
 
-		logUpdate(ctx, isStatus, direction, beforeObject, obj)
+		logUpdate(ctx, isStatus, direction, beforeObject, liveObj)
+
+		// Send the computed patch itself instead of updating the merged
+		// object: the server applies it to the live state, so fields this
+		// controller does not manage are never written and cannot race or
+		// revert other writers. No resourceVersion precondition is sent;
+		// the patch is idempotent against the live state read above.
+		liveObj.SetResourceVersion("")
+		if isStatus {
+			err = kubeClient.Status().Patch(ctx, liveObj, client.RawPatch(types.MergePatchType, patchBytes))
+		} else {
+			err = kubeClient.Patch(ctx, liveObj, client.RawPatch(types.MergePatchType, patchBytes))
+		}
+		if err != nil {
+			return fmt.Errorf("patch object: %w", err)
+		}
+		obj = liveObj
 	} else {
 		err := patch.ConvertPatchToObject(objPatch, obj)
 		if err != nil {
@@ -260,30 +289,15 @@ func applyObjectWithPatch(ctx *synccontext.SyncContext, objPatch patch.Patch, ob
 		}
 
 		logCreate(ctx, direction, obj)
-	}
 
-	// create / update
-	afterObj := obj.DeepCopyObject().(client.Object)
-	if isStatus {
-		err = kubeClient.Status().Update(ctx, obj)
+		err = kubeClient.Create(ctx, obj)
 		if err != nil {
-			return fmt.Errorf("update object status: %w", err)
-		}
-	} else {
-		if isUpdate {
-			err = kubeClient.Update(ctx, obj)
-			if err != nil {
-				return fmt.Errorf("update object: %w", err)
-			}
-		} else {
-			err = kubeClient.Create(ctx, obj)
-			if err != nil {
-				return fmt.Errorf("create object: %w", err)
-			}
+			return fmt.Errorf("create object: %w", err)
 		}
 	}
 
 	// set the fields correctly, but only if the update / create succeeds
+	afterObj := obj.DeepCopyObject().(client.Object)
 	afterObj.SetUID(obj.GetUID())
 	afterObj.SetGeneration(obj.GetGeneration())
 	afterObj.SetResourceVersion(obj.GetResourceVersion())

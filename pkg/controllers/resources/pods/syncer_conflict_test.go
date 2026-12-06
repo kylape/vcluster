@@ -122,8 +122,10 @@ func conditionStatus(pod *corev1.Pod, conditionType corev1.PodConditionType) cor
 	return ""
 }
 
-// A custom condition set on the virtual pod must reach the host pod even when the host
-// write conflicts, and must not be overwritten by the older host value (issue #4199).
+// A custom condition set on the virtual pod must reach the host pod even when the
+// syncer's view of the host is stale, and must not be overwritten by the older host
+// value (issue #4199). Writes are merge patches against the live object, so a stale
+// cache view no longer conflicts; it also must not revert newer host fields.
 func TestSyncKeepsVirtualConditionAfterHostConflict(t *testing.T) {
 	f := newConflictFixture(t)
 
@@ -140,15 +142,15 @@ func TestSyncKeepsVirtualConditionAfterHostConflict(t *testing.T) {
 	pLatest.Status.Phase = corev1.PodRunning
 	f.updateStatus(f.pClient, pLatest)
 
-	assert.ErrorContains(t, f.sync(pSeen.DeepCopy(), f.virtual()), "patch host object")
+	assert.NilError(t, f.sync(pSeen.DeepCopy(), f.virtual()))
 	assert.NilError(t, f.sync(f.host(), f.virtual()))
 
 	assert.Equal(t, conditionStatus(f.virtual(), doneCondition), corev1.ConditionTrue, "virtual condition was reverted")
 	assert.Equal(t, conditionStatus(f.host(), doneCondition), corev1.ConditionTrue, "host condition never received the update")
 }
 
-// The mirror case: a host label must reach the virtual pod even when the virtual write
-// conflicts.
+// The mirror case: a host label must reach the virtual pod even when the syncer's
+// view of the virtual pod is stale.
 func TestSyncKeepsHostLabelAfterVirtualConflict(t *testing.T) {
 	f := newConflictFixture(t)
 
@@ -166,14 +168,14 @@ func TestSyncKeepsHostLabelAfterVirtualConflict(t *testing.T) {
 	vLatest.Annotations = map[string]string{"user": "x"}
 	f.update(f.vClient, vLatest)
 
-	assert.ErrorContains(t, f.sync(f.host(), vSeen.DeepCopy()), "patch virtual object")
+	assert.NilError(t, f.sync(f.host(), vSeen.DeepCopy()))
 	assert.NilError(t, f.sync(f.host(), f.virtual()))
 
 	assert.Equal(t, f.virtual().Labels["team"], "a", "host label never reached the virtual pod")
 	assert.Equal(t, conditionStatus(f.host(), doneCondition), corev1.ConditionTrue)
 }
 
-// When the host keeps rejecting updates (for example a host admission webhook), the host
+// When the host keeps rejecting writes (for example a host admission webhook), the host
 // status must still reach the virtual pod.
 func TestSyncUpdatesVirtualStatusWhenHostRejectsUpdates(t *testing.T) {
 	f := newConflictFixture(t)
@@ -195,9 +197,9 @@ func TestSyncUpdatesVirtualStatusWhenHostRejectsUpdates(t *testing.T) {
 	assert.Equal(t, f.virtual().Status.Phase, corev1.PodRunning)
 }
 
-// A host condition the syncer copied to the virtual pod in a reconcile whose host write
-// failed must not be treated as a virtual change and written back over a newer host value.
-// The virtual label from the same reconcile must still reach the host.
+// A host condition the syncer copied to the virtual pod from a stale host view must not
+// be treated as a virtual change and written back over a newer host value. The virtual
+// label from the same reconcile must still reach the host.
 func TestSyncDoesNotPushCopiedHostConditionBack(t *testing.T) {
 	f := newConflictFixture(t)
 
@@ -217,7 +219,7 @@ func TestSyncDoesNotPushCopiedHostConditionBack(t *testing.T) {
 	setCondition(pLatest, corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionFalse})
 	f.updateStatus(f.pClient, pLatest)
 
-	assert.ErrorContains(t, f.sync(pSeen.DeepCopy(), f.virtual()), "patch host object")
+	assert.NilError(t, f.sync(pSeen.DeepCopy(), f.virtual()))
 	assert.NilError(t, f.sync(f.host(), f.virtual()))
 
 	assert.Equal(t, conditionStatus(f.host(), corev1.PodReady), corev1.ConditionFalse, "stale host condition was written back to the host")
@@ -225,12 +227,16 @@ func TestSyncDoesNotPushCopiedHostConditionBack(t *testing.T) {
 	assert.Equal(t, f.host().Labels["app"], "web", "virtual label never reached the host pod")
 }
 
-// rejectingClient rejects all updates, like a host admission webhook that denies them.
+// rejectingClient rejects all writes, like a host admission webhook that denies them.
 type rejectingClient struct {
 	client.Client
 }
 
 func (c rejectingClient) Update(_ context.Context, obj client.Object, _ ...client.UpdateOption) error {
+	return kerrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), errors.New("denied by admission webhook"))
+}
+
+func (c rejectingClient) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 	return kerrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), errors.New("denied by admission webhook"))
 }
 
@@ -243,5 +249,9 @@ type rejectingStatusWriter struct {
 }
 
 func (w rejectingStatusWriter) Update(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+	return kerrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), errors.New("denied by admission webhook"))
+}
+
+func (w rejectingStatusWriter) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
 	return kerrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), errors.New("denied by admission webhook"))
 }
