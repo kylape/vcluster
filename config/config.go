@@ -2912,6 +2912,9 @@ type StartupProbe struct {
 }
 
 type ControlPlaneSecurity struct {
+	// Profile selects the security baseline. Empty inherits the control-plane profile; restricted is compatible with Kubernetes restricted Pod Security and OpenShift restricted-v3 when the image and volumes support arbitrary UIDs. The value is consumed by chart templates when rendering security contexts and is stripped from the runtime config secret.
+	Profile string `json:"profile,omitempty" jsonschema:"enum=,enum=legacy,enum=restricted"`
+
 	// PodSecurityContext specifies security context options on the pod level.
 	PodSecurityContext map[string]interface{} `json:"podSecurityContext,omitempty"`
 

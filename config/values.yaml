@@ -223,6 +223,8 @@ controlPlane:
             topologySpreadConstraints: []
             priorityClassName: ""
           security:
+            # Profile controls the security baseline. Empty inherits the control-plane profile.
+            profile: ""
             podSecurityContext: {}
             containerSecurityContext: {}
           persistence:
@@ -357,6 +359,10 @@ controlPlane:
       retryPeriod: 15
 
     security:
+      # Profile controls the security baseline. Legacy preserves existing behavior;
+      # restricted is compatible with Kubernetes restricted Pod Security and
+      # OpenShift restricted-v3 when the image and volumes support arbitrary UIDs.
+      profile: legacy
       podSecurityContext: {}
       containerSecurityContext:
         allowPrivilegeEscalation: false

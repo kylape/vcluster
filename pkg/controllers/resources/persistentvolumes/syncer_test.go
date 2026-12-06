@@ -413,17 +413,18 @@ func TestSync(t *testing.T) {
 				syncContext, syncer := newFakeSyncer(t, ctx)
 
 				vObjOld := capacityVPv
-
 				vObj := vObjOld.DeepCopy()
-				vObj.Spec.Capacity = corev1.ResourceList{
-					corev1.ResourceStorage: resource.MustParse("20Gi"),
-				}
 
-				pObjOld := &corev1.PersistentVolume{}
-				err := syncContext.HostClient.Get(ctx, types.NamespacedName{Name: basePPv.Name}, pObjOld)
+				pObj := &corev1.PersistentVolume{}
+				err := syncContext.HostClient.Get(ctx, types.NamespacedName{Name: basePPv.Name}, pObj)
 				assert.NilError(t, err)
 
-				pObj := pObjOld.DeepCopy()
+				// The host volume was resized before this event: old is the
+				// pre-resize 5Gi view, the store already holds 20Gi.
+				pObjOld := pObj.DeepCopy()
+				pObjOld.Spec.Capacity = corev1.ResourceList{
+					corev1.ResourceStorage: resource.MustParse("5Gi"),
+				}
 
 				_, err = syncer.Sync(syncContext, synccontext.NewSyncEventWithOld(pObjOld, pObj, vObjOld, vObj))
 				assert.NilError(t, err)
