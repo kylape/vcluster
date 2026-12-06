@@ -10,6 +10,7 @@ on:
       - go.sum
       - "**.go"
       - .custom-gcl.yml
+      - .golangci-fork.yml
       - ".github/workflows/lint.yaml"
       - hack/verify-config-schema.sh
       - config/values.yaml
@@ -25,8 +26,7 @@ jobs:
     name: lint
     runs-on: ubuntu-latest
     env:
-      # Use vendored dependencies so fork PRs (which lack access to
-      # GH_ACCESS_TOKEN) can still compile against private modules.
+      # Use vendored dependencies so no private module access is needed.
       GOFLAGS: -mod=vendor
       GOPRIVATE: "github.com/loft-sh/*"
     steps:
@@ -38,16 +38,14 @@ jobs:
           go-version-file: ./go.mod
           cache: false
 
-      # A credential helper rather than a token in the URL: curl 8.5.0-2ubuntu10.16
-      # strips credentials from the effective URL, so git reads an insteadOf URL that
-      # carries the token as a redirect, drops the token, and private modules fail
-      # with "could not read Username" (DEVOPS-1702).
-      - name: Configure git
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        run: git config --global credential.https://github.com.helper "!f() { echo username=x-access-token; echo password=${GH_ACCESS_TOKEN}; }; f"
-        env:
-          GH_ACCESS_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }}
-
+      # Fork adaptation: upstream's copy of this workflow verifies
+      # `go mod tidy && go mod vendor` and builds a custom golangci-lint
+      # from .custom-gcl.yml. Both resolve github.com/loft-sh/e2e-framework,
+      # a private module behind upstream's GH_ACCESS_TOKEN, which this fork
+      # has no credentials for — the module graph cannot be fetched here.
+      # Instead, run the committed .golangci-fork.yml (the same stripped
+      # config upstream generates on the fly for fork PRs) and rely on the
+      # ARC build workflow's vendored compile for dependency sanity.
       - name: Generate Embedded Helm Chart
         run: |
           go generate ./...
@@ -55,57 +53,12 @@ jobs:
       - name: Verify config schema is up to date
         run: bash hack/verify-config-schema.sh
 
-      - name: Verify go mod tidy and vendor
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        run: |
-          go mod tidy
-          go mod vendor
-          if [ -n "$(git status --porcelain go.mod go.sum vendor/)" ]; then
-            echo "❌ ERROR: go.mod, go.sum, or vendor/ directory is out of sync."
-            echo "Please run 'go mod tidy && go mod vendor' and commit the changes."
-            echo ""
-            echo "Changed files:"
-            git status --porcelain go.mod go.sum vendor/
-            echo ""
-            echo "Diff (go.mod and go.sum):"
-            git diff go.mod go.sum
-            echo ""
-            echo "💡 TIP: If this works locally but fails in CI, check for gitignored"
-            echo "   directories (e.g. licenses/) that may affect dependency resolution."
-            echo "   Run 'git status --ignored' locally to see ignored files."
-            exit 1
-          fi
-        env:
-          GOFLAGS: ""
-
       - name: Install golangci-lint
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.7.0
         env:
           GOFLAGS: ""
 
-      - name: Build custom golangci-lint with plugins
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        run: golangci-lint custom
+      - name: Run golangci-lint
+        run: golangci-lint run --timeout 15m --config .golangci-fork.yml -- ./...
         env:
           GOFLAGS: ""
-
-      - name: Run golangci-lint (with custom linters)
-        if: github.event.pull_request.head.repo.full_name == github.repository
-        run: ./tools/golangci-lint run --timeout 15m -- ./...
-
-      - name: Generate config without custom linters (fork PRs)
-        if: github.event.pull_request.head.repo.full_name != github.repository
-        run: |
-          # Remove custom plugin definitions and their enable/exclusion entries
-          # so stock golangci-lint can run without the compiled plugin binary.
-          CUSTOM_LINTERS=$(yq '.linters.settings.custom | keys | .[]' .golangci.yml)
-          cp .golangci.yml .golangci-fork.yml
-          for linter in $CUSTOM_LINTERS; do
-            yq -i "del(.linters.settings.custom.\"$linter\")" .golangci-fork.yml
-            yq -i ".linters.enable -= [\"$linter\"]" .golangci-fork.yml
-            yq -i "del(.linters.exclusions.rules[] | select(.linters[] == \"$linter\"))" .golangci-fork.yml
-          done
-
-      - name: Run golangci-lint (fork PRs, without custom linters)
-        if: github.event.pull_request.head.repo.full_name != github.repository
-        run: golangci-lint run --timeout 15m --config .golangci-fork.yml -- ./...
